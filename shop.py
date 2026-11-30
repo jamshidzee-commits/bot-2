@@ -462,7 +462,7 @@ def start_order(s, chat, user, pid):
     tg("sendPhoto", chat_id=chat, photo=p["photos"][0], parse_mode="HTML", caption=product_caption(p))
     tg("sendMessage", chat_id=chat, text="Напишите размер, цвет и количество (или «-», если не нужно):")
 
-def start_cart(s, chat, user, code):
+def parse_items(s, code):
     items = []
     for part in code.split("-"):
         try:
@@ -474,6 +474,10 @@ def start_cart(s, chat, user, code):
             items.append({"pid": pid, "qty": q, "note": opts[oi].split(" — ")[0] if oi < len(opts) else ""})
         except Exception:
             continue
+    return items
+
+def start_cart(s, chat, user, code):
+    items = parse_items(s, code)
     if not items:
         tg("sendMessage", chat_id=chat, text="Корзина пуста или товары больше недоступны. Откройте магазин заново.")
         return
@@ -483,6 +487,59 @@ def start_cart(s, chat, user, code):
     tg("sendMessage", chat_id=chat, parse_mode="HTML", text=f"🛒 Ваш заказ:\n{body}\n\nТовары: {money(total)} (доставка считается дальше)",
        reply_markup={"inline_keyboard": [[{"text": "✅ Оформить заказ", "callback_data": "checkout:1"}],
                                          [{"text": "🗑 Очистить корзину", "callback_data": "clear:1"}]]})
+
+_GEO = None
+def geo():
+    """Список областей и районов из docs/geo.json (порядок областей совпадает с REGIONS)."""
+    global _GEO
+    if _GEO is None:
+        try:
+            _GEO = json.load(open("docs/geo.json", encoding="utf-8"))
+        except Exception:
+            _GEO = []
+    return _GEO
+
+def start_form(s, chat, fr, code):
+    """Заказ из формы мини-приложения: o{область hex}{район 2 цифры}{телефон 9 цифр}-{товары}."""
+    m = re.match(r"^([0-9a-f])(\d{2})(\d{9})-(.+)$", code)
+    items = parse_items(s, m.group(4)) if m else []
+    if not m or int(m.group(1), 16) >= len(REGIONS) or not items:
+        tg("sendMessage", chat_id=chat, text="Не удалось прочитать заказ из формы. Откройте магазин и оформите заказ ещё раз.")
+        return
+    ri, di, phone = int(m.group(1), 16), int(m.group(2)), m.group(3)
+    rname, zone = REGIONS[ri]
+    g = geo()
+    districts = g[ri]["districts"] if ri < len(g) else []
+    district = districts[di - 1] if 1 <= di <= len(districts) else ""
+    name = " ".join(x for x in (fr.get("first_name"), fr.get("last_name")) if x) or "Покупатель"
+    s.setdefault("carts", {})[str(chat)] = items
+    s["sessions"][str(chat)] = {"step": "address", "user": fr.get("username"), "name": name, "phone": "+998" + phone,
+                                "region": rname, "zone": zone, "district": district}
+    body, total = cart_text(s, items)
+    fee = delivery_fee(zone, items_weight(items))
+    tg("sendMessage", chat_id=chat, parse_mode="HTML",
+       text=(f"🛒 Ваш заказ:\n{body}\n\n👤 {esc(name)}\n📞 +998{phone}\n📍 {esc(rname)}" + (f", {esc(district)}" if district else "") +
+             f"\n\nТовары: {money(total)}\nДоставка EMU Post: {money(fee)}\n<b>Итого: {money(total + fee)}</b>\n\n"
+             "Напишите одним сообщением улицу, дом, ориентир и комментарий для курьера — или нажмите «Пропустить»."),
+       reply_markup={"inline_keyboard": [[{"text": "⏭ Пропустить", "callback_data": "skipaddr:1"}]]})
+
+def finish_order(s, chat, ses, text):
+    """Создаёт заказ из данных сессии и просит оплату."""
+    items = list(cart_of(s, chat))
+    if not items:
+        s["sessions"].pop(str(chat), None)
+        tg("sendMessage", chat_id=chat, text="Корзина пуста. Выберите товар в канале.")
+        return
+    address = ", ".join(x for x in (ses.get("district"), text) if x) or "—"
+    oid = str(s["next_order"]); s["next_order"] += 1
+    o = {"id": oid, "chat": chat, "items": items, "name": ses["name"], "phone": ses["phone"], "address": address,
+         "region": ses["region"], "fee": delivery_fee(ses["zone"], items_weight(items)), "status": "new", "user": ses.get("user")}
+    s["orders"][oid] = o
+    s["carts"][str(chat)] = []
+    ses["step"] = "pay"; ses["oid"] = oid
+    tg("sendMessage", chat_id=chat, parse_mode="HTML",
+       text=order_text(s, o) + f"\n\n💳 Оплата:\n{pay_info_html()}\n\nПосле оплаты нажмите кнопку и пришлите скриншот чека.",
+       reply_markup={"inline_keyboard": [[{"text": "✅ Я оплатил(а)", "callback_data": f"paid:{oid}"}]]})
 
 def cart_text(s, items):
     lines, total = [], 0
@@ -531,20 +588,7 @@ def customer_step(s, chat, msg):
         rows = [[{"text": REGIONS[i][0], "callback_data": f"reg:{i}"} for i in range(j, min(j + 2, len(REGIONS)))] for j in range(0, len(REGIONS), 2)]
         tg("sendMessage", chat_id=chat, text="В какую область доставить?", reply_markup={"inline_keyboard": rows})
     elif step == "address" and text:
-        items = list(cart_of(s, chat))
-        if not items:
-            del s["sessions"][str(chat)]
-            tg("sendMessage", chat_id=chat, text="Корзина пуста. Выберите товар в канале.")
-            return True
-        oid = str(s["next_order"]); s["next_order"] += 1
-        o = {"id": oid, "chat": chat, "items": items, "name": ses["name"], "phone": ses["phone"], "address": text,
-             "region": ses["region"], "fee": delivery_fee(ses["zone"], items_weight(items)), "status": "new", "user": ses.get("user")}
-        s["orders"][oid] = o
-        s["carts"][str(chat)] = []
-        ses["step"] = "pay"; ses["oid"] = oid
-        tg("sendMessage", chat_id=chat, parse_mode="HTML",
-           text=order_text(s, o) + f"\n\n💳 Оплата:\n{pay_info_html()}\n\nПосле оплаты нажмите кнопку и пришлите скриншот чека.",
-           reply_markup={"inline_keyboard": [[{"text": "✅ Я оплатил(а)", "callback_data": f"paid:{oid}"}]]})
+        finish_order(s, chat, ses, text)
     elif step == "receipt" and (msg.get("photo") or msg.get("document")):
         oid = ses["oid"]; o = s["orders"][oid]; o["status"] = "paid_wait"
         tg("forwardMessage", chat_id=ADMIN, from_chat_id=chat, message_id=msg["message_id"])
@@ -595,6 +639,10 @@ def callback(s, cq):
             fee = delivery_fee(zone, items_weight(cart_of(s, chat)))
             ses["region"] = name; ses["zone"] = zone; ses["step"] = "address"
             tg("sendMessage", chat_id=chat, text=f"{name}. Доставка до пункта выдачи EMU Post: {money(fee)}.\nНапишите город/район и адрес или номер пункта выдачи EMU Post, куда привезти:")
+    elif act == "skipaddr":
+        ses = s["sessions"].get(str(chat))
+        if ses and ses.get("step") == "address" and ses.get("district") is not None:
+            finish_order(s, chat, ses, "")
     elif act == "paid":
         ses = s["sessions"].get(str(chat))
         if ses and ses.get("oid") == arg:
@@ -653,6 +701,8 @@ def handle(s, u):
                 return tg("sendMessage", chat_id=chat, text=f"📷 «{p['title'][:50]}» сейчас {len(p.get('photos', []))} фото.\nПришлите новые фото (можно альбомом до 10 штук) в течение 10 минут.")
             return tg("sendMessage", chat_id=chat, text=f"Удалить «{p['title'][:50]}» из канала и приложения?",
                       reply_markup={"inline_keyboard": [[{"text": "🗑 Да, удалить", "callback_data": f"rm:{pid}"}, {"text": "Отмена", "callback_data": "x:0"}]]})
+        if arg.startswith("o"):
+            return start_form(s, chat, msg["from"], arg[1:])
         if arg.startswith("c"):
             return start_cart(s, chat, msg["from"].get("username"), arg[1:])
         if arg.startswith("p"):

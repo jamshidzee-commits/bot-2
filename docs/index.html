@@ -39,6 +39,20 @@ button{font:inherit;border:0;cursor:pointer}
 #home{flex:none;width:46px;height:46px;border-radius:12px;background:var(--accent);color:#fff;font-size:22px;display:none}
 .empty{text-align:center;color:var(--muted);padding:40px 12px}
 .note{color:var(--muted);font-size:13px;margin:8px 0}
+.form{background:#faf9f6;border-radius:14px;padding:12px;margin:10px 0}
+.form h4{margin:0 0 8px;font-size:17px}
+.form label{display:block;color:var(--muted);font-size:13px;margin:10px 0 4px}
+.form select,.form input{width:100%;border:1px solid #e4e1da;background:#f6f3ec;border-radius:12px;padding:13px 12px;font:inherit;font-size:16px;outline:0;color:var(--text)}
+.form select:disabled{opacity:.5}
+.form .bad{border-color:#e5334b!important;box-shadow:0 0 0 3px rgba(229,51,75,.12)}
+.ph{display:flex;border:1px solid #e4e1da;background:#f6f3ec;border-radius:12px;overflow:hidden}
+.ph.bad{border-color:#e5334b;box-shadow:0 0 0 3px rgba(229,51,75,.12)}
+.ph span{padding:13px 12px;font-weight:700;font-size:16px;border-right:1px solid #e4e1da}
+.ph input{border:0;border-radius:0;background:transparent}
+.sum{display:flex;justify-content:space-between;padding:4px 0;color:#3a3a44}
+.sum.tot{font-weight:800;font-size:17px;color:var(--text);border-top:1px solid #eee;margin-top:4px;padding-top:8px}
+.primary:disabled{background:#d9d4e6;color:#fff}
+.primary small{display:block;font-weight:400;font-size:12px;opacity:.9}
 </style></head><body>
 <header><input id="q" placeholder="Поиск товаров" oninput="render()"><button id="home" onclick="addHome()" title="Ярлык на телефон">📲</button></header>
 <div class="grid" id="grid"></div>
@@ -101,20 +115,58 @@ function total(){return cart.reduce((s,c)=>{const p=P.find(x=>x.id===c.id);retur
 function count(){return cart.reduce((s,c)=>s+c.q,0);}
 function bar(){const b=document.getElementById("bar");b.style.display=cart.length?"block":"none";
   document.getElementById("barBtn").textContent=`🛒 Корзина · ${count()} шт · ${fmt(total())}`;}
+// Тариф EMU Post — должен совпадать с shop.py (BASE_1KG, EXTRA_KG, VAT, WEIGHT_KG)
+const BASE=[22000,25000,27000,29000,33000],EXTRA=[3000,6000,7000,8000,9000],VAT=1.06,WKG=0.5;
+let GEO=[];fetch("geo.json?"+Date.now()).then(r=>r.json()).then(g=>{GEO=g;}).catch(()=>{});
+let F={ph:"",ri:-1,di:-1};try{Object.assign(F,JSON.parse(localStorage.getItem("form")||"{}"))}catch(e){}
+const saveF=()=>{try{localStorage.setItem("form",JSON.stringify(F))}catch(e){}};
+function feeFor(){if(F.ri<0||!GEO[F.ri])return null;const z=GEO[F.ri].zone,kg=Math.max(1,Math.ceil(count()*WKG));
+  return Math.round((BASE[z]+EXTRA[z]*(kg-1))*VAT);}
+function fmtPh(d){d=d.slice(0,9);let o="";for(let i=0;i<d.length;i++){if(i==2||i==5||i==7)o+=" ";o+=d[i];}return o;}
+function orderCode(){return cart.map(c=>`${c.id}_${c.o}_${c.q}`).join("-");}
+function formOk(){return F.ph.length===9&&F.ri>=0&&F.di>=0;}
 function openCart(){
   if(!cart.length){closeSheet();return;}
   const rows=cart.map((c,i)=>{const p=P.find(x=>x.id===c.id);if(!p)return"";
     return `<div class="row"><img src="${p.photo}" alt=""><div class="t"><div>${esc(p.title)}</div>
     <div class="note">${p.opts&&p.opts[c.o]?esc(p.opts[c.o]):""}</div><b>${fmt(p.price*c.q)}</b></div>
     <div class="q"><button onclick="chg(${i},-1)">−</button><b>${c.q}</b><button onclick="chg(${i},1)">+</button></div></div>`}).join("");
-  show(`<h3 style="margin:0 0 4px">Корзина</h3>${rows}<p><b>Товары: ${fmt(total())}</b></p>
-  <div class="note">Доставку EMU Post и оплату выберете в чате с ботом на следующем шаге.</div>
-  <button class="primary" onclick="checkout()">Оформить заказ</button>`);
+  const ro=GEO.map((r,i)=>`<option value="${i}" ${i===F.ri?"selected":""}>${esc(r.name)}</option>`).join("");
+  show(`<h3 style="margin:0 0 4px">Корзина</h3>${rows}
+  <div class="form"><h4>Данные для заказа</h4>
+   <label>Номер телефона</label>
+   <div class="ph" id="phw"><span>+998</span><input id="ph" type="tel" inputmode="numeric" placeholder="90 123 45 67" value="${fmtPh(F.ph)}" oninput="onPh(this)"></div>
+   <label>Область</label>
+   <select id="reg" onchange="onReg(this.value)"><option value="-1">Выберите область</option>${ro}</select>
+   <label>Район / город</label>
+   <select id="dis" onchange="onDis(this.value)"></select>
+   <div class="note">Улицу, дом и комментарий для курьера напишете в чате с ботом — следующим сообщением.</div></div>
+  <div id="sums"></div>
+  <button class="primary" id="go" onclick="checkout()"></button>`);
+  fillDis();upd();
+}
+function fillDis(){const d=document.getElementById("dis");if(!d)return;
+  if(F.ri<0||!GEO[F.ri]){d.innerHTML='<option value="-1">Сначала выберите область</option>';d.disabled=true;return;}
+  d.disabled=false;d.innerHTML='<option value="-1">Выберите район / город</option>'+GEO[F.ri].districts.map((x,i)=>`<option value="${i}" ${i===F.di?"selected":""}>${esc(x)}</option>`).join("");}
+function onPh(el){F.ph=el.value.replace(/\D/g,"").slice(0,9);el.value=fmtPh(F.ph);saveF();upd();}
+function onReg(v){F.ri=+v;F.di=-1;saveF();fillDis();upd();}
+function onDis(v){F.di=+v;saveF();upd();}
+function upd(){
+  const f=feeFor(),t=total(),ok=formOk();
+  const el=document.getElementById("sums");if(!el)return;
+  el.innerHTML=`<div class="sum"><span>Товары (${count()} шт)</span><span>${fmt(t)}</span></div>
+  <div class="sum"><span>Доставка EMU Post</span><span>${f==null?"выберите область":fmt(f)}</span></div>
+  <div class="sum tot"><span>Итого</span><span>${f==null?fmt(t):fmt(t+f)}</span></div>`;
+  const b=document.getElementById("go"),long=(`o0000000000000-`+orderCode()).length>64;
+  b.disabled=!ok||long;
+  b.innerHTML=long?"Слишком много позиций<small>Уменьшите корзину или оформите заказ частями</small>":ok?"Оформить заказ":"Оформить заказ<small>Укажите телефон и адрес</small>";
 }
 function chg(i,d){cart[i].q+=d;if(cart[i].q<=0)cart.splice(i,1);save();bar();openCart();}
 function checkout(){
-  const code=cart.map(c=>`${c.id}_${c.o}_${c.q}`).join("-").slice(0,60);
-  const url=`https://t.me/${BOTU}?start=c${code}`;
+  if(!formOk()){document.getElementById("phw").classList.toggle("bad",F.ph.length!==9);
+    document.getElementById("reg").classList.toggle("bad",F.ri<0);document.getElementById("dis").classList.toggle("bad",F.di<0);return;}
+  const code=`o${F.ri.toString(16)}${String(F.di+1).padStart(2,"0")}${F.ph}-${orderCode()}`;
+  const url=`https://t.me/${BOTU}?start=${code}`;
   if(tg&&tg.openTelegramLink){tg.openTelegramLink(url);setTimeout(()=>tg.close(),300);}else location.href=url;
 }
 </script></body></html>
