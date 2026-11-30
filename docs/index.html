@@ -117,14 +117,17 @@ function bar(){const b=document.getElementById("bar");b.style.display=cart.lengt
   document.getElementById("barBtn").textContent=`🛒 Корзина · ${count()} шт · ${fmt(total())}`;}
 // Тариф EMU Post — должен совпадать с shop.py (BASE_1KG, EXTRA_KG, VAT, WEIGHT_KG)
 const BASE=[22000,25000,27000,29000,33000],EXTRA=[3000,6000,7000,8000,9000],VAT=1.06,WKG=0.5;
+let WORKER="";fetch("worker.txt?"+Date.now()).then(r=>r.ok?r.text():"").then(t=>{t=(t||"").trim();if(/^https:\/\//.test(t))WORKER=t.replace(/\/$/,"")}).catch(()=>{});
 let GEO=[];fetch("geo.json?"+Date.now()).then(r=>r.json()).then(g=>{GEO=g;}).catch(()=>{});
-let F={ph:"",ri:-1,di:-1};try{Object.assign(F,JSON.parse(localStorage.getItem("form")||"{}"))}catch(e){}
+let F={ph:"",ri:-1,di:-1,name:"",street:"",comment:""};try{Object.assign(F,JSON.parse(localStorage.getItem("form")||"{}"))}catch(e){}
 const saveF=()=>{try{localStorage.setItem("form",JSON.stringify(F))}catch(e){}};
 function feeFor(){if(F.ri<0||!GEO[F.ri])return null;const z=GEO[F.ri].zone,kg=Math.max(1,Math.ceil(count()*WKG));
   return Math.round((BASE[z]+EXTRA[z]*(kg-1))*VAT);}
 function fmtPh(d){d=d.slice(0,9);let o="";for(let i=0;i<d.length;i++){if(i==2||i==5||i==7)o+=" ";o+=d[i];}return o;}
 function orderCode(){return cart.map(c=>`${c.id}_${c.o}_${c.q}`).join("-");}
-function formOk(){return F.ph.length===9&&F.ri>=0&&F.di>=0;}
+const FULL=()=>!!(WORKER&&tg&&tg.initData);
+function curName(){if(F.name)return F.name;try{const u=tg.initDataUnsafe.user;return [u.first_name,u.last_name].filter(Boolean).join(" ")}catch(e){return ""}}
+function formOk(){return F.ph.length===9&&F.ri>=0&&F.di>=0&&(!FULL()||curName().trim().length>0);}
 function openCart(){
   if(!cart.length){closeSheet();return;}
   const rows=cart.map((c,i)=>{const p=P.find(x=>x.id===c.id);if(!p)return"";
@@ -134,13 +137,16 @@ function openCart(){
   const ro=GEO.map((r,i)=>`<option value="${i}" ${i===F.ri?"selected":""}>${esc(r.name)}</option>`).join("");
   show(`<h3 style="margin:0 0 4px">Корзина</h3>${rows}
   <div class="form"><h4>Данные для заказа</h4>
+   ${FULL()?`<label>Ваше имя</label><input id="nm" value="${esc(curName())}" oninput="F.name=this.value;saveF();upd()">`:""}
    <label>Номер телефона</label>
    <div class="ph" id="phw"><span>+998</span><input id="ph" type="tel" inputmode="numeric" placeholder="90 123 45 67" value="${fmtPh(F.ph)}" oninput="onPh(this)"></div>
    <label>Область</label>
    <select id="reg" onchange="onReg(this.value)"><option value="-1">Выберите область</option>${ro}</select>
    <label>Район / город</label>
    <select id="dis" onchange="onDis(this.value)"></select>
-   <div class="note">Улицу, дом и комментарий для курьера напишете в чате с ботом — следующим сообщением.</div></div>
+   ${FULL()?`<label>Улица, дом, ориентир (необязательно)</label><input id="st" placeholder="Например: ул. Навои, дом 12" value="${esc(F.street)}" oninput="F.street=this.value;saveF()">
+   <label>Комментарий для курьера (необязательно)</label><input id="cm" placeholder="Например: после 18:00" value="${esc(F.comment)}" oninput="F.comment=this.value;saveF()">`
+   :`<div class="note">Улицу, дом и комментарий для курьера напишете в чате с ботом — следующим сообщением.</div>`}</div>
   <div id="sums"></div>
   <button class="primary" id="go" onclick="checkout()"></button>`);
   fillDis();upd();
@@ -162,10 +168,20 @@ function upd(){
   b.innerHTML=long?"Слишком много позиций<small>Уменьшите корзину или оформите заказ частями</small>":ok?"Оформить заказ":"Оформить заказ<small>Укажите телефон и адрес</small>";
 }
 function chg(i,d){cart[i].q+=d;if(cart[i].q<=0)cart.splice(i,1);save();bar();openCart();}
-function checkout(){
+async function checkout(){
   if(!formOk()){document.getElementById("phw").classList.toggle("bad",F.ph.length!==9);
-    document.getElementById("reg").classList.toggle("bad",F.ri<0);document.getElementById("dis").classList.toggle("bad",F.di<0);return;}
-  const code=`o${F.ri.toString(16)}${String(F.di+1).padStart(2,"0")}${F.ph}-${orderCode()}`;
+    document.getElementById("reg").classList.toggle("bad",F.ri<0);document.getElementById("dis").classList.toggle("bad",F.di<0);
+    const n=document.getElementById("nm");if(n)n.classList.toggle("bad",!curName().trim());return;}
+  let code=`o${F.ri.toString(16)}${String(F.di+1).padStart(2,"0")}${F.ph}-${orderCode()}`;
+  if(FULL()){
+    const b=document.getElementById("go");b.disabled=true;b.textContent="Отправляем…";
+    try{
+      const r=await fetch(WORKER+"/order",{method:"POST",headers:{"content-type":"application/json"},
+        body:JSON.stringify({initData:tg.initData,order:{name:curName().trim(),phone:F.ph,ri:F.ri,di:F.di+1,street:F.street.trim(),comment:F.comment.trim(),items:orderCode()}})});
+      const j=await r.json();if(j.id)code="f"+j.id;
+    }catch(e){}
+    b.disabled=false;upd();
+  }
   const url=`https://t.me/${BOTU}?start=${code}`;
   if(tg&&tg.openTelegramLink){tg.openTelegramLink(url);setTimeout(()=>tg.close(),300);}else location.href=url;
 }

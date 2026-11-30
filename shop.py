@@ -523,6 +523,43 @@ def start_form(s, chat, fr, code):
              "Напишите одним сообщением улицу, дом, ориентир и комментарий для курьера — или нажмите «Пропустить»."),
        reply_markup={"inline_keyboard": [[{"text": "⏭ Пропустить", "callback_data": "skipaddr:1"}]]})
 
+def worker_url():
+    try:
+        u = open("docs/worker.txt", encoding="utf-8").read().strip()
+    except Exception:
+        return ""
+    return u.rstrip("/") if u.startswith("https://") else ""
+
+def start_remote(s, chat, fr, oid):
+    """Заказ с полной формой (имя, улица, комментарий) через Cloudflare Worker: start=f{id}."""
+    import hashlib
+    url = worker_url()
+    data = None
+    if url and re.fullmatch(r"[0-9a-f]{16}", oid):
+        try:
+            r = requests.get(f"{url}/order/{oid}", headers={"X-Auth": hashlib.sha256(TOKEN.encode()).hexdigest()}, timeout=20)
+            data = r.json() if r.status_code == 200 else None
+        except Exception as e:
+            print("WORKER ERROR", e)
+    if not data or str(data.get("user")) != str(fr.get("id")):
+        tg("sendMessage", chat_id=chat, text="Не удалось получить заказ из формы (возможно, он уже оформлен или устарел). Откройте магазин и оформите заказ ещё раз.")
+        return
+    o = data["order"]
+    items = parse_items(s, o.get("items", ""))
+    ri = int(o.get("ri", -1))
+    if not items or not 0 <= ri < len(REGIONS):
+        tg("sendMessage", chat_id=chat, text="Не удалось прочитать заказ. Откройте магазин и оформите заказ ещё раз.")
+        return
+    g = geo(); districts = g[ri]["districts"] if ri < len(g) else []
+    di = int(o.get("di", 0))
+    district = districts[di - 1] if 1 <= di <= len(districts) else ""
+    rname, zone = REGIONS[ri]
+    s.setdefault("carts", {})[str(chat)] = items
+    ses = {"step": "pay", "user": fr.get("username"), "name": o.get("name") or "Покупатель", "phone": "+998" + o["phone"],
+           "region": rname, "zone": zone, "district": district}
+    s["sessions"][str(chat)] = ses
+    finish_order(s, chat, ses, " · ".join(x for x in (o.get("street"), o.get("comment") and "💬 " + o["comment"]) if x))
+
 def finish_order(s, chat, ses, text):
     """Создаёт заказ из данных сессии и просит оплату."""
     items = list(cart_of(s, chat))
@@ -701,6 +738,8 @@ def handle(s, u):
                 return tg("sendMessage", chat_id=chat, text=f"📷 «{p['title'][:50]}» сейчас {len(p.get('photos', []))} фото.\nПришлите новые фото (можно альбомом до 10 штук) в течение 10 минут.")
             return tg("sendMessage", chat_id=chat, text=f"Удалить «{p['title'][:50]}» из канала и приложения?",
                       reply_markup={"inline_keyboard": [[{"text": "🗑 Да, удалить", "callback_data": f"rm:{pid}"}, {"text": "Отмена", "callback_data": "x:0"}]]})
+        if arg.startswith("f"):
+            return start_remote(s, chat, msg["from"], arg[1:])
         if arg.startswith("o"):
             return start_form(s, chat, msg["from"], arg[1:])
         if arg.startswith("c"):
