@@ -168,6 +168,27 @@ def fix_photos(p):
     if out:
         p["photos"] = out[:10]
 
+def group_upload(chat, urls, cap):
+    """Запасной путь: скачиваем каждое фото сами и грузим альбомом (если Telegram не смог взять ссылки). Возвращает (ok, message_ids)."""
+    files, media = {}, []
+    for i, u in enumerate(urls[:10]):
+        try:
+            r = requests.get(u, timeout=40)
+            if r.status_code != 200 or len(r.content) < 1000:
+                continue
+            k = f"f{i}"; files[k] = (f"{k}.jpg", r.content)
+            media.append({"type": "photo", "media": f"attach://{k}"})
+        except Exception as e:
+            print("group_upload skip", type(e).__name__)
+    if len(media) < 2:
+        return False, []
+    media[0]["caption"] = cap; media[0]["parse_mode"] = "HTML"
+    r = requests.post(TG + "sendMediaGroup", data={"chat_id": chat, "media": json.dumps(media)}, files=files, timeout=120)
+    if not r.ok:
+        print("group_upload", r.status_code, r.text[:150])
+        return False, []
+    return True, [m["message_id"] for m in r.json()["result"]]
+
 def post_to_channel(s, pid):
     d = s["products"][pid]
     kb = product_kb(s, pid)
@@ -185,6 +206,9 @@ def post_to_channel(s, pid):
         r = tg("sendMediaGroup", chat_id=CHANNEL, media=media)
         if r.get("ok"):
             msgs += [m["message_id"] for m in r["result"]]
+        else:
+            ok2, ids2 = group_upload(CHANNEL, [u for u in d["photos"][:10]], cap)
+            msgs += ids2
         r = tg("sendMessage", chat_id=CHANNEL, text=f"👆 {esc(d['title'])}", parse_mode="HTML", reply_markup=kb)
         if r.get("ok"):
             msgs.append(r["result"]["message_id"])
@@ -216,6 +240,11 @@ def send_preview(s, chat, did):
             if ok:
                 d["photos"] = urls
                 break
+    if not ok and len(d["photos"]) > 1:  # Telegram не взял ссылки — загружаем все фото сами
+        ok, _ = group_upload(chat, small, cap)
+        if ok:
+            tg("sendMessage", chat_id=chat, text=f"👆 {d['title'][:60]}", reply_markup=kb)
+            d["photos"] = small
     if not ok:  # последний шанс: скачиваем первое фото и загружаем сами
         try:
             img = requests.get(small[0], timeout=40).content
