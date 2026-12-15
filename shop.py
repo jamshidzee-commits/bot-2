@@ -367,7 +367,7 @@ def uzum_products(my=None, need_stock=False):
                     skus = []
                     for k in pr.get("skuList", []):
                         hit = (sku_codes(k) | {str(pr.get("productId"))}) & my
-                        if not hit and any(f"-{x}-" in c.upper() or c.upper().endswith(f"-{x}") for c in sku_codes(k) for x in EXTRA_SKUS):
+                        if not hit and any(c.upper().startswith(x) or f"-{x}" in c.upper() for c in sku_codes(k) for x in EXTRA_SKUS):
                             hit = {str(k.get("skuId"))}  # товар добавлен вручную по артикулу (вне списка поставок)
                         if hit and (not need_stock or ((k.get("quantityAvailable") or 0) > 0 and not k.get("archived") and not k.get("blocked"))):
                             UZUM_MATCHED |= hit; skus.append(k)
