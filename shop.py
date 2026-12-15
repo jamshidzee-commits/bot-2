@@ -336,6 +336,8 @@ def sku_codes(k):
 # Товары, которые нужно показывать в магазине сверх списка поставок (часть артикула между дефисами)
 EXTRA_SKUS = ["КАРДЖЕ", "ПЛСВСЕР", "БЛУКОФТ", "ДЖЖЕН", "ЗБСЕТ", "КОСФУТ", "БЛРУКСЕТ"]
 
+EXTRA_HIT = set()
+
 def load_supply():
     """Состав поставок: {skuId: {"q": штук, "c": артикул}} — из supply.json (цены закупки не храним)."""
     try:
@@ -369,7 +371,9 @@ def uzum_products(my=None, need_stock=False):
                         hit = (sku_codes(k) | {str(pr.get("productId"))}) & my
                         if not hit and any(c.upper().startswith(x) or f"-{x}" in c.upper() for c in sku_codes(k) for x in EXTRA_SKUS):
                             hit = {str(k.get("skuId"))}  # товар добавлен вручную по артикулу (вне списка поставок)
-                        if hit and (not need_stock or ((k.get("quantityAvailable") or 0) > 0 and not k.get("archived") and not k.get("blocked"))):
+                            EXTRA_HIT.add(str(k.get("skuId")))
+                        extra = bool(hit) and str(k.get("skuId")) in EXTRA_HIT
+                        if hit and (extra or not need_stock or ((k.get("quantityAvailable") or 0) > 0 and not k.get("archived") and not k.get("blocked"))):
                             UZUM_MATCHED |= hit; skus.append(k)
                 else:
                     skus = [k for k in pr.get("skuList", []) if (k.get("quantityAvailable") or 0) > 0 and not k.get("archived") and not k.get("blocked")]
@@ -379,7 +383,7 @@ def uzum_products(my=None, need_stock=False):
                 opts = []
                 for k in skus:
                     c = (k.get("characteristics") or k.get("skuTitle") or "").strip()
-                    q = (SUP.get(str(k.get("skuId"))) or {}).get("q")
+                    q = (SUP.get(str(k.get("skuId"))) or {}).get("q") or (1 if str(k.get("skuId")) in EXTRA_HIT else None)
                     if c and q:
                         c = f"{c} — {q} шт"
                     if c and c not in opts:
